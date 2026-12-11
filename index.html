@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>JapaType</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Zen+Maru+Gothic:wght@500;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div class="drag-bar"></div>
+    <canvas id="fx"></canvas>
+    <header class="top">
+      <div id="dots" class="dots"></div>
+      <div class="stats">
+        <span><b id="wpm">0</b> wpm</span>
+        <span><b id="acc">100</b>% acc</span>
+        <span class="combo" id="combo-wrap">×<b id="combo">0</b></span>
+      </div>
+    </header>
+    <main class="stage">
+      <div id="card" class="card">
+        <div id="sentence" class="sentence" lang="ja"></div>
+        <div id="english" class="english"></div>
+      </div>
+    </main>
+    <footer class="foot">
+      <span><kbd>Tab</kbd> skip</span>
+      <span><kbd>Esc</kbd> restart</span>
+      <span><kbd>`</kbd> tweak panel</span>
+      <button id="mute" class="mute" title="Mute (Ctrl+M)">♪</button>
+    </footer>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
