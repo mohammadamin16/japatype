@@ -2,7 +2,8 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="theme-color" content="#14101a" />
     <title>JapaType</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -10,8 +11,9 @@
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
-    <div class="drag-bar"></div>
     <canvas id="fx"></canvas>
+    <!-- Phones: tapping focuses this hidden field to open the on-screen keyboard (see softkeys.js). -->
+    <input id="kb" class="kb" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="Type the romaji" />
     <header class="top">
       <div id="dots" class="dots"></div>
       <div class="stats">
@@ -24,13 +26,14 @@
       <div id="card" class="card">
         <div id="sentence" class="sentence" lang="ja"></div>
         <div id="english" class="english"></div>
+        <div class="tap-hint">Tap to start typing</div>
       </div>
     </main>
     <footer class="foot">
-      <span><kbd>Tab</kbd> skip</span>
-      <span><kbd>Esc</kbd> restart</span>
-      <span><kbd>`</kbd> tweak panel</span>
-      <button id="mute" class="mute" title="Mute (Ctrl+M)">♪</button>
+      <button id="btn-skip" class="fbtn" type="button"><kbd>Tab</kbd> skip</button>
+      <button id="btn-restart" class="fbtn" type="button"><kbd>Esc</kbd> restart</button>
+      <button id="btn-panel" class="fbtn" type="button"><kbd>`</kbd> tweak</button>
+      <button id="mute" class="mute" type="button" title="Mute (Ctrl+M)">♪</button>
     </footer>
     <script type="module" src="/src/main.js"></script>
   </body>

@@ -5,11 +5,14 @@ import { settings, save } from './settings.js';
 import * as sfx from './audio.js';
 import { burst } from './particles.js';
 import { initPanel, togglePanel, applyTheme } from './panel.js';
+import { initSoftKeys } from './softkeys.js';
 
 const $ = (id) => document.getElementById(id);
 const els = {
   card: $('card'), sentence: $('sentence'), english: $('english'),
   dots: $('dots'), wpm: $('wpm'), acc: $('acc'), combo: $('combo'), comboWrap: $('combo-wrap'), mute: $('mute'),
+  kb: $('kb'), skip: $('btn-skip'), restart: $('btn-restart'), panelBtn: $('btn-panel'),
+  stage: document.querySelector('.stage'),
 };
 
 const state = {
@@ -25,6 +28,7 @@ const state = {
   errBuf: '', // wrong letters that must be backspaced
   keys: '', // correct keys typed in this sentence (for backspace replay)
 };
+let softKeys = null; // on-screen keyboard input (softkeys.js), set up below
 
 /* ---------------- caret (lerped every frame) ---------------- */
 const caret = document.createElement('div');
@@ -126,6 +130,7 @@ function renderSentence() {
   state.wordHadError = false;
   state.errBuf = '';
   state.keys = '';
+  softKeys?.forget();
   els.sentence.innerHTML = '';
   state.wordEls = s.words.map((w) => {
     const root = document.createElement('span');
@@ -246,8 +251,13 @@ function caretRect() {
 }
 
 /* ---------------- input ---------------- */
+const TYPABLE = /^[a-zA-Z'\-]$/;
+
+/** Feed one key. Returns false if the key was dropped (not stored in keys/errBuf). */
 function onType(ch) {
+  if (state.transitioning || !TYPABLE.test(ch)) return false;
   const m = state.matcher;
+  let stored = true;
   if (!state.startTime) state.startTime = performance.now();
   const activeBefore = m.activeWord();
   // pending wrong letters: everything typed is wrong until backspaced
@@ -284,6 +294,7 @@ function onType(ch) {
 
   if (rejected) {
     if (state.errBuf.length < 12) state.errBuf += ch;
+    else stored = false;
     caret.classList.add('err');
     state.wrong++;
     state.combo = 0;
@@ -313,6 +324,21 @@ function onType(ch) {
   refresh();
   updateStats();
   if (finishedSentence) completeSentence();
+  return stored;
+}
+
+/** Delete the last letter: wrong letters first, then correct ones. */
+function backspace() {
+  if (state.transitioning) return;
+  if (state.errBuf) {
+    state.errBuf = state.errBuf.slice(0, -1);
+    if (!state.errBuf) caret.classList.remove('err');
+    sfx.key();
+    refresh();
+  } else if (state.keys) {
+    undoKey();
+    sfx.key();
+  }
 }
 
 /** Remove the last correct key by replaying the rest into a fresh matcher. */
@@ -370,27 +396,65 @@ addEventListener('keydown', (e) => {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === 'Tab') { e.preventDefault(); gotoSentence(state.idx + 1); return; }
   if (e.key === 'Escape') { e.preventDefault(); gotoSentence(state.idx); return; }
+  // On-screen keyboards type into the hidden input; softkeys.js reads its value instead.
+  if (e.target === els.kb) return;
   if (state.transitioning) return;
   if (e.key === 'Backspace') {
     e.preventDefault();
-    if (state.errBuf) {
-      state.errBuf = state.errBuf.slice(0, -1);
-      if (!state.errBuf) caret.classList.remove('err');
-      sfx.key();
-      refresh();
-    } else if (state.keys) {
-      undoKey();
-      sfx.key();
-    }
+    backspace();
     return;
   }
-  if (e.key.length === 1 && /[a-zA-Z'\-]/.test(e.key)) {
+  if (e.key.length === 1 && TYPABLE.test(e.key)) {
     e.preventDefault();
     if (!e.repeat) onType(e.key);
   }
 });
 
-els.mute.addEventListener('click', () => { sfx.unlock(); setMuted(!settings.sound.muted); els.mute.blur(); });
+/* ---------------- phones & tablets ---------------- */
+softKeys = initSoftKeys(els.kb, { type: onType, backspace });
+
+const touchUI = matchMedia('(hover: none) and (pointer: coarse)');
+let lastPointer = 'mouse';
+addEventListener('pointerdown', (e) => { lastPointer = e.pointerType; }, true);
+
+// Tapping the stage focuses the hidden input, which opens the keyboard. iOS only opens it when
+// focus() runs inside the tap's own handler, and it only sends click events to elements that
+// look tappable, so the listener sits on the stage itself (see .stage cursor in style.css).
+els.stage.addEventListener('click', () => {
+  if (!touchUI.matches && lastPointer !== 'touch') return;
+  sfx.unlock();
+  els.kb.focus({ preventScroll: true });
+});
+els.kb.addEventListener('focus', () => document.documentElement.classList.add('kb-on'));
+els.kb.addEventListener('blur', () => document.documentElement.classList.remove('kb-on'));
+
+// Footer buttons: never take focus, so the on-screen keyboard stays open when they're tapped.
+function onButton(el, fn) {
+  el.addEventListener('mousedown', (e) => e.preventDefault());
+  el.addEventListener('click', () => {
+    const typing = document.activeElement === els.kb;
+    sfx.unlock();
+    fn();
+    if (typing) els.kb.focus({ preventScroll: true });
+  });
+}
+onButton(els.mute, () => setMuted(!settings.sound.muted));
+onButton(els.skip, () => gotoSentence(state.idx + 1));
+onButton(els.restart, () => gotoSentence(state.idx));
+onButton(els.panelBtn, () => togglePanel());
+
+// Keep the layout inside the part of the screen the keyboard doesn't cover (iOS doesn't resize
+// the page for the keyboard; it only shrinks the visual viewport).
+const vv = window.visualViewport;
+function syncViewport() {
+  const r = document.documentElement.style;
+  r.setProperty('--vv-top', (vv ? vv.offsetTop : 0) + 'px');
+  r.setProperty('--vv-h', (vv ? vv.height : innerHeight) + 'px');
+}
+vv?.addEventListener('resize', syncViewport);
+vv?.addEventListener('scroll', syncViewport);
+addEventListener('resize', syncViewport);
+syncViewport();
 
 /* ---------------- boot ---------------- */
 applyTheme();

@@ -51,17 +51,19 @@ Every key clicks, words chime and burst into sakura petals, and kanji light up a
 | <kbd>`</kbd> | open/close the tweak panel |
 | <kbd>Ctrl</kbd>/<kbd>⌘</kbd> + <kbd>M</kbd> | mute |
 
+On a phone or tablet, tap the sentence to bring up the keyboard. Skip, restart, tweak and mute are buttons just above it. (Tested on iOS Safari so far; Android keyboards aren't tested yet.)
+
 ## Running it
 
-Requires Node 20+.
+JapaType is a web app. It needs Node 20.19+ or 22.12+ (for Vite).
 
 ```bash
 npm install
-npm run dev      # Vite + Electron with hot reload
-npm start        # production build in Electron
+npm run dev        # http://localhost:5173 with hot reload
+npm run dev:lan    # same, but also reachable from other devices on your Wi-Fi
+npm run build      # static site in dist/
+npm run preview    # serve the build locally
 ```
-
-> If Electron's binary didn't download (npm 11 skips install scripts), run `node node_modules/electron/install.js`.
 
 ## Adding sentences
 
@@ -82,7 +84,7 @@ Kanji-to-reading alignment is automatic. For compounds whose reading can't be sp
 
 | | |
 | --- | --- |
-| Shell | Electron + Vite, vanilla JS (no framework) |
+| App | Web app built with Vite, vanilla JS (no framework) |
 | Animation | [GSAP](https://gsap.com/) for text, `<canvas>` for particles |
 | Sound | Web Audio API, fully synthesized |
 | Tweaks | [Tweakpane](https://tweakpane.github.io/docs/), settings saved to `localStorage` |
@@ -91,11 +93,10 @@ Kanji-to-reading alignment is automatic. For compounds whose reading can't be sp
 src/
   romaji.js     romaji → kana matcher (units, alternate spellings, っ/ん handling)
   main.js       rendering, input, kanji alignment, effects
+  softkeys.js   on-screen keyboard input for phones and tablets
   audio.js      synthesized sound effects
   particles.js  canvas petal/sparkle system
   panel.js      live tweak panel
   settings.js   every tunable value + defaults
   sentences.js  practice sentences
-electron/
-  main.cjs      window setup
 ```
