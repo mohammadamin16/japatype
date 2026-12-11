@@ -7,9 +7,9 @@
 You type romaji on your normal English keyboard and the Japanese sentence fills in as you go.
 Every key clicks, words chime and burst into sakura petals, and kanji light up as you type their readings.
 
-<video src="https://github.com/mohammadamin16/japatype/raw/main/docs/demo.mp4" controls muted width="100%"></video>
+<a href="docs/demo.mp4"><img src="docs/demo-poster.png" alt="Watch the demo video" width="100%"></a>
 
-<sub>🔊 Turn the sound on. Every key and word has its own sound. If the player doesn't load, <a href="docs/demo.mp4">open the video</a>.</sub>
+<sub>▶ Click to watch the demo. 🔊 Turn the sound on: every key and word has its own sound.</sub>
 
 </div>
 
