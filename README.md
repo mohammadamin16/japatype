@@ -30,7 +30,9 @@ Every key clicks, words chime and burst into sakura petals, and kanji light up a
 - **Romaji in, Japanese out.** No IME and no switching keyboard layouts. The matcher accepts the common spellings: `shi`/`si`, `chi`/`ti`, `tsu`/`tu`, `fu`/`hu`, `ja`/`zya`/`jya`, doubled consonants for っ (`kitte`, `matcha`), and `n`, `nn` or `n'` for ん.
 - **Particles read as spoken.** は is `wa`, を is `o`, へ is `e` (the written forms `ha`, `wo`, `he` work too).
 - **Kanji fill per character.** Each kanji is matched to its reading (行きます is 行=い き ま す, 学校 is 学=がっ 校=こう). The caret sits on the big characters and moves on as soon as each reading is typed, while the furigana above fills in.
-- **Romaji under every word**, with typed letters highlighted, so you always know what's next.
+- **Endless, and it adapts to you.** No lessons or levels to pick. Each next sentence is chosen from what you know: words you're about to forget come back, new words arrive one at a time (15 a day, up to 30 while you’re getting nearly everything right), and harder sentences show up as the easy ones become comfortable. 100 sentences in five levels, from greetings to て-form.
+- **Help fades as you learn.** New words show romaji, furigana and English. Each word loses them one at a time as you type it correctly over the days (spaced repetition with FSRS, graded from your mistakes and speed), and gets them back if you forget. Hold <kbd>Space</kbd> to peek; help also comes back by itself if you're stuck.
+- **Romaji under each new word**, with typed letters highlighted, so you always know what's next.
 - **Backspace that works like a text editor.** It removes wrong letters first, then correct ones, and can go back across words.
 - **Feedback on every key:**
   - Synthesized key clicks, plus a pentatonic chime for each kana that rises with your combo
@@ -39,6 +41,7 @@ Every key clicks, words chime and burst into sakura petals, and kanji light up a
   - Shake plus an error tone on mistakes
 - **No audio files.** Every sound is made live with the Web Audio API.
 - **Live stats:** WPM, accuracy and combo.
+- **Sync between devices** with a private code instead of an account. Typing works offline; progress uploads when the connection is back.
 
 ## Controls
 
@@ -48,6 +51,7 @@ Every key clicks, words chime and burst into sakura petals, and kanji light up a
 | <kbd>Backspace</kbd> | delete the last letter (wrong or correct) |
 | <kbd>Tab</kbd> | skip to the next sentence |
 | <kbd>Esc</kbd> | restart the sentence |
+| hold <kbd>Space</kbd> | peek at the hidden help (counts as not knowing the word) |
 | <kbd>`</kbd> | open/close the tweak panel |
 | <kbd>Ctrl</kbd>/<kbd>⌘</kbd> + <kbd>M</kbd> | mute |
 
@@ -55,30 +59,50 @@ On a phone or tablet, tap the sentence to bring up the keyboard. Skip, restart, 
 
 ## Running it
 
-JapaType is a web app. It needs Node 20.19+ or 22.12+ (for Vite).
+JapaType is a web app with a small sync server. It needs Node 24+ (the server uses the built-in `node:sqlite`).
 
 ```bash
 npm install
-npm run dev        # http://localhost:5173 with hot reload
+npm run dev        # http://localhost:5173 with hot reload (sync API included, data in data/dev.db)
 npm run dev:lan    # same, but also reachable from other devices on your Wi-Fi
-npm run build      # static site in dist/
-npm run preview    # serve the build locally
+npm run build      # the app in dist/
+npm start          # production: serves dist/ and the sync API on http://localhost:8787
+npm test           # unit tests (node:test, no extra packages)
 ```
+
+### Syncing
+
+Open the tweak panel (<kbd>`</kbd>) and use the **Sync** folder. **Create a sync code** on one device, then enter that code on your others. There are no accounts: the code is the only key to your synced progress, so keep a copy. The server stores only a hash of it.
+
+### Running the server
+
+`npm start` runs one Node process with a SQLite file. Put HTTPS in front of it (a reverse proxy, or your host's), because browsers only allow some features the app relies on over HTTPS. It is configured with environment variables:
+
+| Variable | Default | |
+| --- | --- | --- |
+| `PORT` | `8787` | |
+| `HOST` | `0.0.0.0` | |
+| `DATA_DIR` | `./data` | where `japatype.db` is kept; back this folder up |
+| `JAPATYPE_SIGNUPS` | open | `closed` stops handing out new sync codes (existing codes keep working) |
+| `JAPATYPE_TRUST_PROXY` | off | `1` reads the client IP from `X-Forwarded-For`, for the new-code rate limit. Only set it behind your own proxy |
 
 ## Adding sentences
 
-Sentences live in [`src/sentences.js`](src/sentences.js). Each word has its display form and its kana reading:
+Sentences live in [`src/sentences.js`](src/sentences.js), one line each:
 
 ```js
-{ en: 'I go to school.', words: [
-  { jp: '学校', kana: 'がっこう' },
-  P('へ'),                                   // particle: accepts "e" or "he"
-  { jp: '行きます', kana: 'いきます' },
-  D('。'),                                   // punctuation fills in automatically
-] }
+S('school', 3, 'I go to school.', '学校|がっこう へ 行きます|いきます=行く 。'),
 ```
 
-Kanji-to-reading alignment is automatic. For compounds whose reading can't be split evenly, add a `split` with the number of kana per kanji, e.g. `{ jp: '日本語', kana: 'にほんご', split: [1, 2, 1] }`.
+- `school` is the id. It names the sentence in the progress log, so keep it when you edit the sentence.
+- `3` is the level (1–5). It only orders sentences: the app brings in harder ones as you learn.
+- `学校|がっこう` is a word and its kana reading. Kana-only words are written once (`です`).
+- `=行く` is the dictionary form of a conjugated word. Progress is tracked per dictionary form, so 行きます and 行きたい both count toward 行く.
+- `は`, `へ` and `を` are typed as spoken (`wa`, `e`, `o`). `が に で と も の か …` are typed but not tracked. `。、！？` fill in automatically.
+
+Kanji-to-reading alignment is automatic. For compounds whose reading can't be split evenly, add the kana per kanji to `SPLITS` (`日本語: [1, 2, 1]`), or after the word (`日本語|にほんご#1,2,1`).
+
+Every tracked word's dictionary form must be in `VOCAB` (same file), with its reading and an English gloss. `npm test` checks all of this, and types every sentence through the matcher.
 
 ## How it's built
 
@@ -88,15 +112,34 @@ Kanji-to-reading alignment is automatic. For compounds whose reading can't be sp
 | Animation | [GSAP](https://gsap.com/) for text, `<canvas>` for particles |
 | Sound | Web Audio API, fully synthesized |
 | Tweaks | [Tweakpane](https://tweakpane.github.io/docs/), settings saved to `localStorage` |
+| Progress | each finished word is logged in the browser (IndexedDB); FSRS-5 (built in) replays the log into what you know. Plan and status in [TODO.md](TODO.md) |
+| Server | plain Node 24 `http` and `node:sqlite` (no packages): serves the app and a small sync API |
 
 ```
 src/
   romaji.js     romaji → kana matcher (units, alternate spellings, っ/ん handling)
-  main.js       rendering, input, kanji alignment, effects
+  main.js       rendering, input, effects
+  align.js      kanji ↔ reading alignment
   softkeys.js   on-screen keyboard input for phones and tablets
+  attempts.js   records how each word was typed, for progress tracking
+  store.js      saves those records in the browser (IndexedDB), with an outbox for upload
+  sync.js       uploads and downloads records through the server
+  synccode.js   sync code format (shared with the server)
+  syncpanel.js  the Sync folder in the tweak panel
+  items.js      the tracked words, worked out from sentences.js
+  grade.js      turns how a word was typed into Again / Hard / Good / Easy
+  progress.js   replays the log into per-word FSRS cards and help stages
+  session.js    picks the next sentence and the help each word gets
   audio.js      synthesized sound effects
   particles.js  canvas petal/sparkle system
   panel.js      live tweak panel
   settings.js   every tunable value + defaults
-  sentences.js  practice sentences
+  sentences.js  practice sentences and their vocabulary
+server/
+  index.js      production server (npm start)
+  api.js        the JSON API under /api
+  db.js         SQLite schema and migrations
+  static.js     serves dist/ with security headers
+  vite-plugin.js  the same API inside `npm run dev`
+test/           unit tests (npm test)
 ```

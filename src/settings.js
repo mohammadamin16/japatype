@@ -38,6 +38,10 @@ export const DEFAULTS = {
     petals: 0.55, // fraction of particles that are petals vs sparkles
     spin: 0.18,
   },
+  learn: {
+    newPerDay: 15, // new words a day (session.js); up to twice that when every answer is right
+    allHelp: false, // debug: draw every kind of help on every word
+  },
   sound: {
     muted: false,
     volume: 0.6,

@@ -6,17 +6,31 @@ import * as sfx from './audio.js';
 import { burst } from './particles.js';
 import { initPanel, togglePanel, applyTheme } from './panel.js';
 import { initSoftKeys } from './softkeys.js';
+import { createRecorder } from './attempts.js';
+import { addAttempts, recentAttempts, getStore } from './store.js';
+import { createSync } from './sync.js';
+import { initSyncPanel } from './syncpanel.js';
+import { buildItems, checkSentences, itemIdOf } from './items.js';
+import { buildProgress, STAGE_NAMES } from './progress.js';
+import { pickNext, helpFor, SESSION_RULES } from './session.js';
+import { alignWord, baseDone } from './align.js';
 
 const $ = (id) => document.getElementById(id);
 const els = {
   card: $('card'), sentence: $('sentence'), english: $('english'),
-  dots: $('dots'), wpm: $('wpm'), acc: $('acc'), combo: $('combo'), comboWrap: $('combo-wrap'), mute: $('mute'),
+  progress: $('progress'), wpm: $('wpm'), acc: $('acc'), combo: $('combo'), comboWrap: $('combo-wrap'), mute: $('mute'),
   kb: $('kb'), skip: $('btn-skip'), restart: $('btn-restart'), panelBtn: $('btn-panel'),
   stage: document.querySelector('.stage'),
 };
 
 const state = {
-  idx: 0,
+  sentence: null, // the sentence on screen (from sentences.js)
+  recent: [], // ids of the sentences shown lately, newest last (session.js avoids repeats)
+  help: null, // helpFor(): the help each word is drawn with
+  stages: [], // per word index: its stage when the sentence was drawn
+  revealed: [], // per word index: hidden help brought back (it stays back for this sentence)
+  struggles: [], // per word index: bursts of wrong keys
+  peeking: false, // Space held
   matcher: null,
   wordEls: [], // { root, rt: [spans], base: [spans], kanji: bool }
   combo: 0,
@@ -24,11 +38,87 @@ const state = {
   correct: 0,
   wrong: 0,
   startTime: 0,
-  transitioning: false,
+  transitioning: true, // until the first sentence is drawn
   errBuf: '', // wrong letters that must be backspaced
   keys: '', // correct keys typed in this sentence (for backspace replay)
 };
 let softKeys = null; // on-screen keyboard input (softkeys.js), set up below
+const recorder = createRecorder(); // how each word was typed, for the progress log (attempts.js)
+
+/* ---------------- what the user knows (progress.js, session.js) ---------------- */
+// Rebuilt from the whole attempts log at boot and whenever another device's rows arrive; in
+// between, each finished sentence's rows are applied as they're saved.
+let progress = buildProgress([]);
+let saving = Promise.resolve(); // the last addAttempts(), so a rebuild sees the newest rows
+
+async function rebuildProgress() {
+  await saving.catch(() => {});
+  const store = await getStore();
+  progress = buildProgress(await store.all());
+  renderProgress();
+}
+
+function nextSentence() {
+  const rules = { ...SESSION_RULES, newPerDay: settings.learn.newPerDay };
+  return pickNext({ sentences: SENTENCES, progress, now: Date.now(), recent: state.recent, rules }).sentence;
+}
+
+/** Header: how many words have been met, and how many are known. */
+function renderProgress() {
+  const c = progress.counts();
+  const met = c.reduce((a, b) => a + b, 0);
+  const known = c[3] + c[4];
+  els.progress.innerHTML = met
+    ? `<span><b>${met}</b> words</span><span><b>${known}</b> known</span>`
+    : '<span>Type to begin</span>';
+  els.progress.title = STAGE_NAMES.map((n, i) => `${n}: ${c[i]}`).join('\n');
+}
+
+/** Does word `wi` have any help hidden right now? */
+function hidesHelp(wi) {
+  const sh = state.help?.perWord[wi]?.shown;
+  return !!sh && (sh.romaji === false || sh.furigana === false);
+}
+
+/** Bring back the hidden help of word `wi` for the rest of this sentence; it grades as Again. */
+function reveal(wi) {
+  const w = state.wordEls[wi];
+  if (!w || w.punct || state.revealed[wi] || !hidesHelp(wi)) return;
+  state.revealed[wi] = true;
+  recorder.peek(wi);
+  w.root.classList.add('peek');
+}
+
+/** Space held: show the active word's hidden help and the English. */
+function setPeeking(on) {
+  state.peeking = on;
+  els.english.classList.toggle('peek', on);
+  const wi = state.matcher?.activeWord() ?? -1;
+  if (on) {
+    if (hidesHelp(wi)) reveal(wi);
+    else if (wi >= 0 && els.english.classList.contains('hide')) recorder.peek(wi);
+  }
+}
+
+// Help also comes back by itself when the user is stuck: a second burst of wrong keys in a word,
+// or a long pause in the middle of a sentence.
+const STALL_MS = 6000;
+let stallTimer = 0;
+function armStall() {
+  clearTimeout(stallTimer);
+  stallTimer = setTimeout(() => {
+    // Only while the user is here: switching tabs or locking the phone isn't being stuck.
+    if (state.transitioning || !(state.keys || state.errBuf) || document.hidden || !document.hasFocus()) return;
+    reveal(state.matcher.activeWord());
+  }, STALL_MS);
+}
+
+/** Dev check: the recorder keeps one entry per correct key in state.keys. */
+function checkRecorder() {
+  if (import.meta.env.DEV && recorder.keyCount !== state.keys.length) {
+    console.warn(`JapaType: recorder has ${recorder.keyCount} keys, state.keys has ${state.keys.length}`);
+  }
+}
 
 /* ---------------- caret (lerped every frame) ---------------- */
 const caret = document.createElement('div');
@@ -67,53 +157,6 @@ function caretFrame() {
   requestAnimationFrame(caretFrame);
 }
 
-/* ---------------- kanji ↔ reading alignment ---------------- */
-const KANA = /[぀-ヿー]/;
-
-/**
- * Split a word into segments mapping base characters to kana counts, e.g.
- * 行きます/いきます → [行:1, き:1, ま:1, す:1]; 学校/がっこう → [学:2, 校:2].
- * `w.split` (kana counts per kanji) overrides compound splits that can't be inferred.
- * Returns [{ b0, b1, end }] where `end` = cumulative kana count at segment end.
- */
-function alignWord(w) {
-  const jp = [...w.jp];
-  const runs = [];
-  jp.forEach((ch, i) => {
-    const kana = KANA.test(ch);
-    const last = runs[runs.length - 1];
-    if (last && last.kana === kana && !kana) last.b1 = i + 1;
-    else runs.push({ kana, b0: i, b1: i + 1 });
-  });
-  const esc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp('^' + runs.map((r) => (r.kana ? esc(jp.slice(r.b0, r.b1).join('')) : '(.+?)')).join('') + '$', 'u');
-  const m = w.kana.match(re);
-  const total = [...w.kana].length;
-  if (!m) return [{ b0: 0, b1: jp.length, end: total }];
-
-  const segs = [];
-  let end = 0, g = 1;
-  let splitAt = 0;
-  for (const r of runs) {
-    if (r.kana) { end += 1; segs.push({ b0: r.b0, b1: r.b1, end }); continue; }
-    const L = [...m[g++]].length;
-    const n = r.b1 - r.b0;
-    let parts = null;
-    if (w.split) { parts = w.split.slice(splitAt, splitAt + n); splitAt += n; }
-    else if (n > 1 && L % n === 0) parts = Array(n).fill(L / n);
-    if (n === 1 || !parts || parts.length !== n) { end += L; segs.push({ b0: r.b0, b1: r.b1, end }); continue; }
-    parts.forEach((k, i) => { end += k; segs.push({ b0: r.b0 + i, b1: r.b0 + i + 1, end }); });
-  }
-  return segs;
-}
-
-/** How many base characters are fully typed, given `n` kana typed. */
-function baseDone(w, n) {
-  let b = 0;
-  for (const sg of w.segs) if (sg.end <= n) b = sg.b1;
-  return b;
-}
-
 /* ---------------- rendering ---------------- */
 function charSpans(text) {
   return [...text].map((ch) => {
@@ -124,20 +167,26 @@ function charSpans(text) {
   });
 }
 
-function renderSentence() {
-  const s = SENTENCES[state.idx];
+function renderSentence(s) {
+  state.sentence = s;
+  state.help = settings.learn.allHelp ? null : helpFor(s, progress);
+  state.stages = s.words.map((_, i) => state.help?.perWord[i]?.stage ?? 0);
+  state.revealed = [];
+  state.struggles = [];
+  clearTimeout(stallTimer);
   state.matcher = new Matcher(s.words);
   state.wordHadError = false;
   state.errBuf = '';
   state.keys = '';
   softKeys?.forget();
   els.sentence.innerHTML = '';
-  state.wordEls = s.words.map((w) => {
+  state.wordEls = s.words.map((w, wi) => {
+    const shown = state.help?.perWord[wi]?.shown;
     const root = document.createElement('span');
     root.className = 'w' + (w.particle ? ' particle' : '') + (w.punct ? ' punct' : '');
     const kanji = !w.punct && w.kana && w.jp !== w.kana;
     const rt = document.createElement('span');
-    rt.className = 'rt' + (kanji ? '' : ' ghost');
+    rt.className = 'rt' + (kanji ? '' : ' ghost') + (kanji && shown?.furigana === false ? ' hide' : '');
     const rtSpans = kanji ? charSpans(w.kana) : [];
     rt.append(...(kanji ? rtSpans : charSpans('　')));
     const base = document.createElement('span');
@@ -145,26 +194,42 @@ function renderSentence() {
     const baseSpans = charSpans(w.jp);
     base.append(...baseSpans);
     const ro = document.createElement('span');
-    ro.className = 'ro' + (w.punct || !w.kana ? ' ghost' : '');
+    ro.className = 'ro' + (w.punct || !w.kana ? ' ghost' : '') + (shown?.romaji === false ? ' hide' : '');
     ro.textContent = '\u00a0';
     root.append(rt, base, ro);
     els.sentence.append(root);
     return { root, rt: rtSpans, base: baseSpans, ro, kanji, punct: !!w.punct, segs: kanji ? alignWord(w) : null };
   });
+  // Help is hidden per word by its stage (session.js helpFor); typed letters and kana still show.
+  const english = state.help ? state.help.english : true;
+  recorder.start(s, state.wordEls.map((w, wi) => (w.punct ? null
+    : state.help?.perWord[wi]?.shown ?? { furigana: w.kanji ? true : null, romaji: true, english: true })), state.stages);
   els.sentence.append(caret);
   caret.classList.remove('err');
   caretPos.init = false;
   els.english.textContent = s.en;
-  renderDots();
+  els.english.classList.toggle('hide', !english);
+  els.english.classList.toggle('peek', state.peeking);
+  renderProgress();
   refresh();
 }
 
-function renderDots() {
-  els.dots.innerHTML = '';
-  SENTENCES.forEach((_, i) => {
-    const d = document.createElement('span');
-    d.className = 'dot' + (i < state.idx ? ' done' : i === state.idx ? ' now' : '');
-    els.dots.append(d);
+/** After a sentence: a small label over each word whose help changed. */
+function showStageChanges(before) {
+  const LABEL = ['help back', 'romaji off', 'furigana off', 'English off', 'mastered'];
+  state.sentence.words.forEach((w, wi) => {
+    const id = state.help?.perWord[wi] && itemIdOf(w);
+    if (!id) return;
+    const now = progress.stageOf(id);
+    if (now === before[wi]) return;
+    const kanji = state.wordEls[wi].kanji;
+    // Words without kanji have no furigana to lose, so say what actually changes for them.
+    const text = now < before[wi] ? LABEL[0] : now === 2 && !kanji ? 'level up' : LABEL[now];
+    const tag = document.createElement('span');
+    tag.className = 'levelup' + (now < before[wi] ? ' down' : '');
+    tag.textContent = text;
+    state.wordEls[wi].root.append(tag);
+    gsap.fromTo(tag, { y: 6, opacity: 0 }, { y: -14, opacity: 1, duration: 0.5, ease: 'back.out(2)' });
   });
 }
 
@@ -260,6 +325,7 @@ function onType(ch) {
   let stored = true;
   if (!state.startTime) state.startTime = performance.now();
   const activeBefore = m.activeWord();
+  const burstStart = !state.errBuf; // a wrong key now starts a new burst of errors
   // pending wrong letters: everything typed is wrong until backspaced
   const events = state.errBuf ? [{ type: 'reject' }] : m.feed(ch);
   let rejected = false;
@@ -299,6 +365,12 @@ function onType(ch) {
     state.wrong++;
     state.combo = 0;
     state.wordHadError = true;
+    recorder.reject(m, burstStart);
+    if (burstStart) {
+      const wi = m.activeWord();
+      state.struggles[wi] = (state.struggles[wi] || 0) + 1;
+      if (state.struggles[wi] >= 2) reveal(wi);
+    }
     sfx.error();
     const w = state.wordEls[activeBefore];
     if (w) {
@@ -310,6 +382,8 @@ function onType(ch) {
     }
   } else {
     state.keys += ch;
+    recorder.accept(m);
+    checkRecorder();
     state.correct++;
     sfx.key();
     if (settings.particles.perKey > 0) {
@@ -324,6 +398,7 @@ function onType(ch) {
   refresh();
   updateStats();
   if (finishedSentence) completeSentence();
+  else armStall();
   return stored;
 }
 
@@ -344,7 +419,9 @@ function backspace() {
 /** Remove the last correct key by replaying the rest into a fresh matcher. */
 function undoKey() {
   state.keys = state.keys.slice(0, -1);
-  const m = new Matcher(SENTENCES[state.idx].words);
+  recorder.undo();
+  checkRecorder();
+  const m = new Matcher(state.sentence.words);
   for (const ch of state.keys) m.feed(ch);
   state.matcher = m;
   state.wordHadError = true; // a corrected word doesn't count toward the combo
@@ -353,6 +430,12 @@ function undoKey() {
 
 function completeSentence() {
   state.transitioning = true;
+  clearTimeout(stallTimer);
+  const rows = recorder.finish();
+  for (const row of rows) progress.apply(row);
+  saving = addAttempts(rows).then(() => sync.syncNow());
+  showStageChanges(state.stages);
+  state.recent = [...state.recent, state.sentence.id].slice(-20);
   sfx.chord(state.combo);
   const r = els.sentence.getBoundingClientRect();
   burst(r, { count: settings.particles.perSentence, power: 1.5 });
@@ -361,24 +444,27 @@ function completeSentence() {
   const a = A();
   gsap.timeline({ delay: 0.45 })
     .to(els.card, { y: -40, opacity: 0, filter: 'blur(8px)', duration: a.sentenceOutDuration, ease: 'power2.in' })
-    .add(() => {
-      state.idx = (state.idx + 1) % SENTENCES.length;
-      renderSentence();
-    })
+    .add(() => renderSentence(nextSentence()))
     .fromTo(els.card,
       { y: 40, opacity: 0, filter: 'blur(8px)' },
       { y: 0, opacity: 1, filter: 'blur(0px)', duration: a.sentenceInDuration, ease: a.sentenceEase })
-    .add(() => { state.transitioning = false; }, `-=${a.sentenceInDuration * 0.7}`);
+    .add(() => { state.transitioning = false; recorder.ready(); }, `-=${a.sentenceInDuration * 0.7}`);
 }
 
-function gotoSentence(i) {
-  if (state.transitioning) return;
+/** Skip (Tab) or restart (Esc): drop the words typed so far and note that the sentence was left. */
+function leaveSentence(reason) {
+  if (state.transitioning || !state.sentence) return;
   state.transitioning = true;
+  clearTimeout(stallTimer);
+  const left = recorder.abandon(reason);
+  if (left) saving = addAttempts([left]);
+  if (reason === 'skip') state.recent = [...state.recent, state.sentence.id].slice(-20);
+  const next = reason === 'skip' ? nextSentence() : state.sentence;
   gsap.timeline()
     .to(els.card, { opacity: 0, x: -30, duration: 0.2, ease: 'power2.in' })
-    .add(() => { state.idx = (i + SENTENCES.length) % SENTENCES.length; renderSentence(); })
+    .add(() => renderSentence(next))
     .fromTo(els.card, { opacity: 0, x: 30 }, { opacity: 1, x: 0, duration: 0.45, ease: 'expo.out' })
-    .add(() => { state.transitioning = false; });
+    .add(() => { state.transitioning = false; recorder.ready(); });
 }
 
 function setMuted(m) {
@@ -394,10 +480,12 @@ addEventListener('keydown', (e) => {
   if (e.key === '`') { e.preventDefault(); togglePanel(); return; }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'm') { e.preventDefault(); setMuted(!settings.sound.muted); return; }
   if (e.metaKey || e.ctrlKey || e.altKey) return;
-  if (e.key === 'Tab') { e.preventDefault(); gotoSentence(state.idx + 1); return; }
-  if (e.key === 'Escape') { e.preventDefault(); gotoSentence(state.idx); return; }
+  if (e.key === 'Tab') { e.preventDefault(); leaveSentence('skip'); return; }
+  if (e.key === 'Escape') { e.preventDefault(); leaveSentence('restart'); return; }
   // On-screen keyboards type into the hidden input; softkeys.js reads its value instead.
   if (e.target === els.kb) return;
+  // Hold Space to see the active word's hidden help (it then counts as not known).
+  if (e.key === ' ') { e.preventDefault(); if (!e.repeat && !state.transitioning) setPeeking(true); return; }
   if (state.transitioning) return;
   if (e.key === 'Backspace') {
     e.preventDefault();
@@ -408,6 +496,12 @@ addEventListener('keydown', (e) => {
     e.preventDefault();
     if (!e.repeat) onType(e.key);
   }
+});
+
+addEventListener('keyup', (e) => { if (e.key === ' ' && state.peeking) setPeeking(false); });
+addEventListener('blur', () => {
+  clearTimeout(stallTimer);
+  if (state.peeking) setPeeking(false);
 });
 
 /* ---------------- phones & tablets ---------------- */
@@ -439,8 +533,8 @@ function onButton(el, fn) {
   });
 }
 onButton(els.mute, () => setMuted(!settings.sound.muted));
-onButton(els.skip, () => gotoSentence(state.idx + 1));
-onButton(els.restart, () => gotoSentence(state.idx));
+onButton(els.skip, () => leaveSentence('skip'));
+onButton(els.restart, () => leaveSentence('restart'));
 onButton(els.panelBtn, () => togglePanel());
 
 // Keep the layout inside the part of the screen the keyboard doesn't cover (iOS doesn't resize
@@ -456,13 +550,37 @@ vv?.addEventListener('scroll', syncViewport);
 addEventListener('resize', syncViewport);
 syncViewport();
 
+/* ---------------- sync (TODO.md Phase 2) ---------------- */
+let showSyncStatus = () => {};
+const sync = createSync({ store: getStore(), onStatus: (s) => showSyncStatus(s), onRows: () => rebuildProgress() });
+addEventListener('online', () => sync.syncNow());
+// Phones may close a hidden tab without warning, so send what's waiting as the page hides.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') { clearTimeout(stallTimer); sync.flush(); }
+  else sync.syncNow(); // back to the tab: fetch what the other devices typed meanwhile
+});
+
 /* ---------------- boot ---------------- */
 applyTheme();
-initPanel();
+const pane = initPanel();
+initSyncPanel(pane, sync).then((show) => { showSyncStatus = show; sync.syncNow(); });
 setMuted(settings.sound.muted);
 document.fonts.ready.then(() => { caretPos.init = false; });
-renderSentence();
 requestAnimationFrame(caretFrame);
-gsap.from(els.card, { y: 30, opacity: 0, filter: 'blur(10px)', duration: 1, ease: 'expo.out' });
+// The first sentence depends on what the user knows, so it waits for the log (or its failure).
+rebuildProgress().catch((err) => console.warn('JapaType: progress unreadable', err)).finally(() => {
+  renderSentence(nextSentence());
+  state.transitioning = false;
+  recorder.ready();
+  gsap.from(els.card, { y: 30, opacity: 0, filter: 'blur(10px)', duration: 1, ease: 'expo.out' });
+});
 setInterval(updateStats, 1000);
-if (import.meta.env.DEV) window.__jt = { captureStream: sfx.captureStream };
+if (import.meta.env.DEV) {
+  // await __jt.attempts() lists the latest progress rows; __jt.items() lists the tracked words.
+  // __jt.sync.status shows the sync state; await __jt.sync.syncNow() syncs.
+  // __jt.progress.get('w:水') shows a word's card; __jt.progress.counts() the words per stage.
+  window.__jt = { captureStream: sfx.captureStream, attempts: recentAttempts, items: buildItems, sync,
+    get progress() { return progress; }, get state() { return state; } };
+  const problems = checkSentences();
+  if (problems.length) console.warn('JapaType: problems in sentences.js\n' + problems.join('\n'));
+}

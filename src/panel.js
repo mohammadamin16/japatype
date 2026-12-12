@@ -29,6 +29,10 @@ export function initPanel() {
   document.body.append(wrap);
   pane = new Pane({ container: wrap, title: 'Tweak the feel' });
 
+  const learn = pane.addFolder({ title: 'Learning' });
+  learn.addBinding(settings.learn, 'newPerDay', { label: 'new words/day', min: 0, max: 60, step: 1 });
+  learn.addBinding(settings.learn, 'allHelp', { label: 'always all help' });
+
   const theme = pane.addFolder({ title: 'Theme' });
   theme.addBinding(settings.theme, 'accent');
   theme.addBinding(settings.theme, 'accent2', { label: 'accent 2' });
@@ -103,4 +107,5 @@ export function initPanel() {
     document.getElementById('mute').classList.toggle('off', settings.sound.muted);
     save();
   });
+  return pane;
 }
